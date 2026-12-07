@@ -68,10 +68,21 @@ const PII_PATTERNS: { pattern: RegExp; replace: string; label: string }[] = [
     }
   }
   
+  // ── 画像とリンクは伏せ字の対象から外す ──────────
+  //
+  // 会話ログには画像が ![説明](/api/image/xxxx) の形で残ります。
+  // このIDやURLの中の数字の並びは、電話番号の判定に引っかかることがあり、
+  // 壊れると開き直したときに画像が表示されなくなります。
+  // そのため、いったん目印に置き換えてから伏せ字をかけ、あとで戻します。
+  const KEEP_PATTERN = /!?\[[^\]]*\]\([^)\s]+\)|https?:\/\/[^\s　）)」』]+|\/api\/image\/[A-Za-z0-9_-]+/g;
+
   // ── メイン関数：正規表現 → AI の2段階マスキング ──
   export async function maskPii(text: string, apiKey?: string): Promise<string> {
+    const kept: string[] = [];
+    const guarded = text.replace(KEEP_PATTERN, (m) => `⟦L${kept.push(m) - 1}⟧`);
+
     // Step 1: 正規表現で確実にマスキング（電話・メール・カード・名乗りの名前）
-    let masked = maskByRegex(text);
+    let masked = maskByRegex(guarded);
   
     // Step 2: AIで名前・住所をさらにマスキング（補助。APIキーがある場合のみ）
     if (apiKey && masked !== '') {
@@ -87,5 +98,8 @@ const PII_PATTERNS: { pattern: RegExp; replace: string; label: string }[] = [
       }
     }
   
-    return masked;
+    // 目印を元に戻します。AIが目印を落としてしまった画像は、末尾に足して残します
+    const lost = kept.filter((k, i) => k.startsWith('![') && !masked.includes(`⟦L${i}⟧`));
+    const restored = masked.replace(/⟦L(\d+)⟧/g, (m, i) => kept[Number(i)] ?? m);
+    return lost.length ? `${restored}\n\n${lost.join('\n')}` : restored;
   }
