@@ -59,13 +59,14 @@
   min-height: 0;
   object-fit: contain;
   display: block;
+  cursor: zoom-in;
 }
 
 // 画像の外に出るので、白地でも読める色にしています
 .caption {
   flex-shrink: 0;
   font-family: $font-mincho;
-  font-size: 10px;
+  font-size: 12px;
   letter-spacing: .1em;
   color: $stone;
   text-align: center;

@@ -1,8 +1,9 @@
 // components/chat/ChatMessages/ChatMessages.tsx
 import React from 'react';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Character } from '@/lib/characters';
 import { splitMedia } from '@/lib/chatMedia';
+import ImageLightbox from '@/components/chat/ImageLightbox/ImageLightbox';
 import TrainingPanel, { MatrixOption } from '@/components/chat/TrainingPanel/TrainingPanel';
 import styles from './ChatMessages.module.scss';
 
@@ -160,6 +161,7 @@ export default function ChatMessages({
   training,
 }: Props) {
   const endRef = useRef<HTMLDivElement>(null);
+  const [zoom, setZoom] = useState<{ url: string; caption?: string } | null>(null);
 
   // 新しい発言が来たら、会話欄をいちばん下まで送ります。
   //
@@ -252,6 +254,7 @@ export default function ChatMessages({
                           <img
                             src={img.url}
                             alt={img.caption || ''}
+                            onClick={() => setZoom({ url: img.url, caption: img.caption })}
                             onError={(e) => {
                               const fig = (e.currentTarget as HTMLImageElement).closest('figure');
                               if (fig) fig.style.display = 'none';
@@ -327,6 +330,8 @@ export default function ChatMessages({
       )}
 
       <div ref={endRef} />
+
+      {zoom && <ImageLightbox url={zoom.url} caption={zoom.caption} onClose={() => setZoom(null)} />}
     </div>
   );
 }

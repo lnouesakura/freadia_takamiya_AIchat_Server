@@ -399,6 +399,9 @@ model TrainingLog {
   reflectedAt DateTime?
   /// 反映先の概要（例：「物件情報【交通アクセス】／返答スタイル」）
   reflectedTo String @default("")
+  /// 反映した内容の記録（見出しごとの変更前・変更後と、追記した返答スタイル）。
+  /// 反映を止めたり削除したときに、物件情報などを元に戻すために使う。
+  reflectChanges Json?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

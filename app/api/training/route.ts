@@ -83,7 +83,7 @@ export async function POST(req: NextRequest) {
   try {
     // 先に物件情報へ反映します。失敗したときに、反映していないのに
     // 「反映済み」と記録が残らないようにするためです。
-    let reflected: { summary: string; sections: string[]; style: number; remerged: string[] } | null = null;
+    let reflected: { summary: string; sections: string[]; style: number; remerged: string[]; record: unknown } | null = null;
     if (reflect && (reflect.property.length || reflect.style.length)) {
       reflected = await applyReflection(reflect, 'training');
     }
@@ -92,11 +92,22 @@ export async function POST(req: NextRequest) {
       data: {
         browserId, question, answer, verdict, correction, note, matrixCode, status: 'active',
         ...(reflected && reflected.summary
-          ? { reflectedAt: new Date(), reflectedTo: reflected.summary }
+          ? {
+              reflectedAt: new Date(),
+              reflectedTo: reflected.summary,
+              // 止めたり削除したときに元へ戻すための記録
+              reflectChanges: reflected.record as object,
+            }
           : {}),
       },
     });
-    return NextResponse.json({ ok: true, id: created.id, reflected });
+    return NextResponse.json({
+      ok: true,
+      id: created.id,
+      reflected: reflected
+        ? { summary: reflected.summary, sections: reflected.sections, style: reflected.style, remerged: reflected.remerged }
+        : null,
+    });
   } catch (e) {
     const message = e instanceof Error ? e.message : '保存に失敗しました';
     console.error('[training]', e);

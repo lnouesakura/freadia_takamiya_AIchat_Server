@@ -46,6 +46,7 @@ interface PropertyChange {
 }
 interface Preview {
   property: PropertyChange[];
+  unchanged: string[];
   style: string[];
 }
 
@@ -114,7 +115,7 @@ export default function TrainingPanel({
         setError(j.error || '反映先を判定できませんでした');
         return;
       }
-      const p: Preview = { property: j.property || [], style: j.style || [] };
+      const p: Preview = { property: j.property || [], unchanged: j.unchanged || [], style: j.style || [] };
       setPreview(p);
       setPickedProperty(p.property.map(() => true));
       setPickedStyle(p.style.map(() => true));
@@ -186,11 +187,17 @@ export default function TrainingPanel({
         <div className={styles.form}>
           {nothing ? (
             <p className={styles.fieldLabel}>
-              物件情報や返答スタイルへ反映できる内容は見つかりませんでした。この回答の直しとして記録だけ行います。
+              物件情報や返答スタイルに、新しく反映する内容は見つかりませんでした。この回答の直しとして記録だけ行います。
             </p>
           ) : (
             <p className={styles.fieldLabel}>
               次の内容を反映します。チェックを外したものは反映しません。
+            </p>
+          )}
+
+          {preview.unchanged.length > 0 && (
+            <p className={styles.fieldLabel}>
+              {preview.unchanged.map((u) => `物件情報【${u}】`).join('・')} には、すでに同じ内容が登録されています（変更はありません）。
             </p>
           )}
 

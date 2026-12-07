@@ -6,6 +6,8 @@
 //
 // AIの回答に画像が含まれていたときだけ出ます。含まれていなければ、
 // 会話欄が中央に寄った表示（node 1027:302）になります。
+import { useState } from 'react';
+import ImageLightbox from '@/components/chat/ImageLightbox/ImageLightbox';
 import { ChatImage } from '@/lib/chatMedia';
 import styles from './MediaPane.module.scss';
 
@@ -14,6 +16,7 @@ interface Props {
 }
 
 export default function MediaPane({ images }: Props) {
+  const [zoom, setZoom] = useState<ChatImage | null>(null);
   if (images.length === 0) return null;
 
   return (
@@ -27,6 +30,7 @@ export default function MediaPane({ images }: Props) {
             src={img.url}
             alt={img.caption || ''}
             className={styles.image}
+            onClick={() => setZoom(img)}
             onError={(e) => {
               const fig = (e.currentTarget as HTMLImageElement).closest('figure');
               if (fig) fig.style.display = 'none';
@@ -35,6 +39,7 @@ export default function MediaPane({ images }: Props) {
           {img.caption && <figcaption className={styles.caption}>{img.caption}</figcaption>}
         </figure>
       ))}
+      {zoom && <ImageLightbox url={zoom.url} caption={zoom.caption} onClose={() => setZoom(null)} />}
     </div>
   );
 }

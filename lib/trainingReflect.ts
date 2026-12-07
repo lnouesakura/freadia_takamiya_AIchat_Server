@@ -41,6 +41,8 @@ export type PropertyChange = {
 
 export type ReflectionPreview = {
   property: PropertyChange[];
+  /** すでに同じ内容が登録されていて、変更が要らなかった見出し */
+  unchanged: string[];
   /** 返答スタイルへ追記する文 */
   style: string[];
 };
@@ -170,11 +172,28 @@ export async function previewReflection(input: {
     new Set((parsed.style || []).map((s) => (s || '').trim()).filter(Boolean)),
   ).slice(0, 5);
 
-  return { property: changes, style };
+  // まとめた結果がいまの本文と同じなら、すでに登録されている内容です。
+  // 反映しても何も変わらないので、案には出さず、その旨だけ知らせます。
+  // （変わらないものを「反映した」と記録すると、あとで止めたり削除しても
+  //   元には戻らず、反映済みのまま残って紛らわしいためです）
+  const effective = changes.filter((c) => c.after.trim() !== c.before.trim());
+  const unchanged = changes.filter((c) => c.after.trim() === c.before.trim()).map((c) => c.section);
+
+  return { property: effective, unchanged, style };
 }
 
 export type ReflectionApply = {
   property: Pick<PropertyChange, 'section' | 'value' | 'before' | 'after'>[];
+  style: string[];
+};
+
+/**
+ * 反映した内容の記録。学習ログに残し、止めたり削除したときに元へ戻すために使います。
+ * before / after は、書き込んだ時点の実際の本文です。
+ */
+export type ReflectRecord = {
+  property: { section: string; value: string; before: string; after: string }[];
+  /** 実際に返答スタイルへ追記した文 */
   style: string[];
 };
 
@@ -185,7 +204,33 @@ export type ReflectionResult = {
   remerged: string[];
   /** 学習ログに残す反映先の概要 */
   summary: string;
+  /** 学習ログに残す記録 */
+  record: ReflectRecord;
 };
+
+function summarize(sections: string[], style: number): string {
+  const parts: string[] = [];
+  if (sections.length) parts.push(`物件情報${sections.map((s) => `【${s}】`).join('')}`);
+  if (style) parts.push(STYLE_LABEL);
+  return parts.join('／');
+}
+
+/** 返答スタイルへ、まだ書かれていないものだけを追記する。追記した文を返す */
+async function appendStyle(notes: string[], by?: string): Promise<string[]> {
+  const list = notes.map((s) => s.trim()).filter(Boolean);
+  if (!list.length) return [];
+  const current = await prisma.salesPrompt.findUnique({ where: { section: STYLE_SECTION } });
+  const existing = (current?.content || '').trim();
+  const fresh = list.filter((n) => !existing.includes(n));
+  if (!fresh.length) return [];
+  const content = [existing, ...fresh.map((n) => `・${n}`)].filter(Boolean).join('\n');
+  await prisma.salesPrompt.upsert({
+    where: { section: STYLE_SECTION },
+    update: { content, updatedBy: by || null },
+    create: { section: STYLE_SECTION, content, updatedBy: by || null },
+  });
+  return fresh;
+}
 
 /**
  * 画面で確認された分を書き込みます。直前の物件情報は「自動の控え」に残します。
@@ -194,7 +239,8 @@ export async function applyReflection(
   input: ReflectionApply,
   by?: string,
 ): Promise<ReflectionResult> {
-  const result: ReflectionResult = { sections: [], style: 0, remerged: [], summary: '' };
+  const record: ReflectRecord = { property: [], style: [] };
+  const remerged: string[] = [];
 
   // ── 物件情報 ──
   const items = input.property.filter((p) => p.section?.trim() && p.after?.trim());
@@ -214,39 +260,164 @@ export async function applyReflection(
       let body = it.after.trim();
       if (current !== (it.before || '').trim()) {
         body = (await mergeContent(section, current, it.value)).merged;
-        result.remerged.push(section);
+        remerged.push(section);
       }
+      // 書き込んでも変わらないものは、反映したことにしない（記録しない）
+      if (body.trim() === current) continue;
       doc = putSection(doc, section, body, 'overwrite');
-      result.sections.push(section);
+      record.property.push({ section, value: it.value, before: current, after: body });
     }
 
-    await saveProperty(
-      { content: buildDoc(doc), ...(property ? {} : { title: '物件情報' }) },
-      by,
-    );
+    if (record.property.length) {
+      await saveProperty(
+        { content: buildDoc(doc), ...(property ? {} : { title: '物件情報' }) },
+        by,
+      );
+    }
   }
 
   // ── 返答スタイル ──
-  const notes = input.style.map((s) => s.trim()).filter(Boolean);
-  if (notes.length) {
-    const current = await prisma.salesPrompt.findUnique({ where: { section: STYLE_SECTION } });
-    const existing = (current?.content || '').trim();
-    // すでに書いてあるものは重ねない
-    const fresh = notes.filter((n) => !existing.includes(n));
-    if (fresh.length) {
-      const content = [existing, ...fresh.map((n) => `・${n}`)].filter(Boolean).join('\n');
-      await prisma.salesPrompt.upsert({
-        where: { section: STYLE_SECTION },
-        update: { content, updatedBy: by || null },
-        create: { section: STYLE_SECTION, content, updatedBy: by || null },
-      });
+  record.style = await appendStyle(input.style, by);
+
+  const sections = record.property.map((p) => p.section);
+  return {
+    sections,
+    style: record.style.length,
+    remerged,
+    summary: summarize(sections, record.style.length),
+    record,
+  };
+}
+
+/** 数字などの食い違いが起きていて、機械的には戻せないときのための、AIによる巻き戻し */
+async function revertWithAi(
+  section: string,
+  current: string,
+  before: string,
+  after: string,
+): Promise<string | null> {
+  const prompt = `■ 項目
+${section}
+
+■ A：学習モードで直す前の本文
+${before || '（この項目は無かった）'}
+
+■ B：学習モードで直した後の本文
+${after}
+
+■ C：いまの本文（B のあとに、別の編集が入っています）
+${current}
+
+■ やること
+C から、「A から B への変更」だけを元に戻した本文を作ってください。
+- A から B で変わった箇所（数字・条件・追記された内容）は A の状態に戻す
+- そのあとの別の編集（C にあって B に無い部分）は、そのまま残す
+- 資料に書かれていないことは補わない。表記は C のまま写す
+- A が「この項目は無かった」で、C に B の内容しか残っていなければ、空にする
+
+■ 出力
+次のJSONのみ。
+{ "reverted": "戻した本文（空にするときは空文字）" }`;
+  try {
+    const raw = await callClaude(prompt, { system: SYSTEM, maxTokens: 8000 });
+    const parsed = extractJson<{ reverted?: string }>(raw);
+    if (!parsed || typeof parsed.reverted !== 'string') return null;
+    return parsed.reverted.trim();
+  } catch {
+    return null;
+  }
+}
+
+export type RevertResult = {
+  /** 元に戻した見出し・返答スタイル */
+  reverted: string[];
+  /** 戻せなかったもの（理由つき） */
+  skipped: string[];
+};
+
+/**
+ * 反映した内容を元に戻します。直前の物件情報は「自動の控え」に残します。
+ *
+ * 書き込んだ本文のままなら、変更前の本文へそのまま戻します。
+ * そのあとに別の編集が入っていたときは、その編集を残したまま、
+ * この変更だけを戻します（AIが行います）。
+ */
+export async function revertReflection(record: ReflectRecord, by?: string): Promise<RevertResult> {
+  const result: RevertResult = { reverted: [], skipped: [] };
+
+  if (record.property.length) {
+    await snapshotProperty('学習モードの反映を取り消し', by);
+    const property = await getProperty();
+    let doc = parseDoc(property?.content || '');
+    let changed = false;
+
+    for (const it of record.property) {
+      const i = findSection(doc, it.section);
+      if (i < 0) {
+        result.skipped.push(`物件情報【${it.section}】（見出しが見つかりませんでした）`);
+        continue;
+      }
+      const current = doc.sections[i].body.trim();
+      let body: string | null;
+      if (current === it.after.trim()) {
+        body = it.before.trim();
+      } else {
+        body = await revertWithAi(it.section, current, it.before, it.after);
+      }
+      if (body === null) {
+        result.skipped.push(`物件情報【${it.section}】（別の編集が入っていて自動では戻せませんでした）`);
+        continue;
+      }
+      doc = putSection(doc, it.section, body, 'overwrite');
+      result.reverted.push(`物件情報【${it.section}】`);
+      changed = true;
     }
-    result.style = fresh.length;
+    if (changed) await saveProperty({ content: buildDoc(doc) }, by);
   }
 
-  const parts: string[] = [];
-  if (result.sections.length) parts.push(`物件情報${result.sections.map((s) => `【${s}】`).join('')}`);
-  if (result.style) parts.push(STYLE_LABEL);
-  result.summary = parts.join('／');
+  if (record.style.length) {
+    const current = await prisma.salesPrompt.findUnique({ where: { section: STYLE_SECTION } });
+    if (current) {
+      const lines = current.content.split('\n');
+      let removed = 0;
+      for (const note of record.style) {
+        const k = lines.findIndex((l) => l.trim() === `・${note}`);
+        if (k >= 0) {
+          lines.splice(k, 1);
+          removed += 1;
+        }
+      }
+      const content = lines.join('\n').trim();
+      if (removed) {
+        await prisma.salesPrompt.update({
+          where: { section: STYLE_SECTION },
+          data: { content, updatedBy: by || null },
+        });
+        result.reverted.push(STYLE_LABEL);
+      }
+    }
+    if (!result.reverted.includes(STYLE_LABEL)) {
+      result.skipped.push(`${STYLE_LABEL}（追記した文が見つかりませんでした）`);
+    }
+  }
+
   return result;
+}
+
+/**
+ * 止めていた反映を、もう一度かけます。
+ * 記録してある「事実」を、いまの本文へ入れ直します（食い違う数字は新しい方）。
+ */
+export async function reapplyReflection(
+  record: ReflectRecord,
+  by?: string,
+): Promise<ReflectionResult> {
+  const items = record.property.map((p) => ({
+    section: p.section,
+    value: p.value,
+    // いまの本文は applyReflection が読み直すので、変更前・後は仮の値でよい
+    before: '\u0000',
+    after: p.after,
+  }));
+  return applyReflection({ property: items, style: record.style }, by);
 }

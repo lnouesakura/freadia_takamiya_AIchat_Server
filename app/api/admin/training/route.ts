@@ -12,7 +12,29 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
+import { Prisma } from '@prisma/client';
 import { loadAllTraining, summarizeTraining } from '@/lib/training';
+import { revertReflection, reapplyReflection, type ReflectRecord } from '@/lib/trainingReflect';
+
+export const maxDuration = 120;
+
+/** 学習ログに残した反映の記録を、形を確かめて取り出す */
+function recordOf(v: unknown): ReflectRecord | null {
+  if (!v || typeof v !== 'object') return null;
+  const r = v as Partial<ReflectRecord>;
+  const property = Array.isArray(r.property) ? r.property : [];
+  const style = Array.isArray(r.style) ? r.style.filter((x) => typeof x === 'string') : [];
+  if (!property.length && !style.length) return null;
+  return { property, style } as ReflectRecord;
+}
+
+/** 元に戻した結果を、画面に出す一文にする */
+function revertMessage(base: string, r: { reverted: string[]; skipped: string[] }): string {
+  const parts = [base];
+  if (r.reverted.length) parts.push(`${r.reverted.join('・')} を元に戻しました`);
+  if (r.skipped.length) parts.push(`戻せなかったもの：${r.skipped.join('、')}`);
+  return parts.join('。');
+}
 
 async function requireSession() {
   const session = await getServerSession(authOptions);
@@ -34,6 +56,7 @@ type ExportedEntry = {
   status: string;
   reflectedAt: string;
   reflectedTo: string;
+  reflectChanges: unknown;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
@@ -66,6 +89,7 @@ export async function GET(req: NextRequest) {
         status: r.status,
         reflectedAt: r.reflectedAt ? r.reflectedAt.toISOString() : '',
         reflectedTo: r.reflectedTo,
+        reflectChanges: r.reflectChanges ?? null,
         createdBy: r.createdBy,
         createdAt: r.createdAt.toISOString(),
         updatedAt: r.updatedAt.toISOString(),
@@ -165,6 +189,7 @@ export async function POST(req: NextRequest) {
             status: e.status === 'paused' ? 'paused' : 'active',
             reflectedAt: str(e.reflectedAt),
             reflectedTo: str(e.reflectedTo),
+            reflectChanges: recordOf(e.reflectChanges),
             createdBy: str(e.createdBy),
             createdAt: str(e.createdAt),
             updatedAt: str(e.updatedAt),
@@ -190,6 +215,8 @@ export async function POST(req: NextRequest) {
             verdict: e.verdict, correction: e.correction, note: e.note,
             matrixCode: e.matrixCode, status: e.status, createdBy: e.createdBy,
             reflectedAt: validDate(e.reflectedAt), reflectedTo: e.reflectedTo,
+            // JSONのnullは Prisma.JsonNull で指定する必要がある
+            reflectChanges: (e.reflectChanges ?? Prisma.JsonNull) as Prisma.InputJsonValue,
           };
           const current = mode === 'replace' ? undefined : existing.get(e.id);
           if (current) {
@@ -205,19 +232,65 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ ok: true, mode, added, updated, skipped });
       }
 
-      /* ── 反映中 / 停止 ── */
+      /* ── 反映中 / 停止 ──
+         反映済みのものを止めると、物件情報などへ書き込んだ内容も元に戻します。
+         再開すると、もう一度反映します。 */
       case 'status': {
         if (!body.id) return NextResponse.json({ error: 'id required' }, { status: 400 });
         const status = body.status === 'paused' ? 'paused' : 'active';
-        await prisma.trainingLog.update({ where: { id: body.id }, data: { status } });
-        return NextResponse.json({ ok: true });
+        const log = await prisma.trainingLog.findUnique({ where: { id: body.id } });
+        if (!log) return NextResponse.json({ error: '見つかりませんでした' }, { status: 404 });
+        const record = recordOf(log.reflectChanges);
+        const by = (session.user?.email as string) || undefined;
+
+        if (status === 'paused') {
+          let message = '反映を止めました';
+          const data: Record<string, unknown> = { status: 'paused' };
+          if (log.reflectedAt) {
+            if (record) {
+              const r = await revertReflection(record, by);
+              message = revertMessage(message, r);
+              data.reflectedAt = null;
+            } else {
+              message += '。反映した内容の記録がないため、物件情報などは元に戻せません（物件情報の画面で直してください）';
+            }
+          }
+          await prisma.trainingLog.update({ where: { id: log.id }, data });
+          return NextResponse.json({ ok: true, message });
+        }
+
+        // 再開：止めるときに元へ戻したものは、もう一度反映する
+        let message = '反映を再開しました';
+        const data: Record<string, unknown> = { status: 'active' };
+        if (!log.reflectedAt && record) {
+          const r = await reapplyReflection(record, by);
+          data.reflectedAt = new Date();
+          data.reflectedTo = r.summary || log.reflectedTo;
+          data.reflectChanges = r.record as object;
+          if (r.summary) message += `。${r.summary} に反映しました`;
+        }
+        await prisma.trainingLog.update({ where: { id: log.id }, data });
+        return NextResponse.json({ ok: true, message });
       }
 
-      /* ── 1件消す ── */
+      /* ── 1件消す ──
+         反映済みのものは、物件情報などへ書き込んだ内容も元に戻してから消します。 */
       case 'delete': {
         if (!body.id) return NextResponse.json({ error: 'id required' }, { status: 400 });
-        await prisma.trainingLog.delete({ where: { id: body.id } });
-        return NextResponse.json({ ok: true });
+        const log = await prisma.trainingLog.findUnique({ where: { id: body.id } });
+        if (!log) return NextResponse.json({ error: '見つかりませんでした' }, { status: 404 });
+        const record = recordOf(log.reflectChanges);
+        let message = '削除しました';
+        if (log.reflectedAt) {
+          if (record) {
+            const r = await revertReflection(record, (session.user?.email as string) || undefined);
+            message = revertMessage(message, r);
+          } else {
+            message += '。反映した内容の記録がないため、物件情報などは元に戻せません（物件情報の画面で直してください）';
+          }
+        }
+        await prisma.trainingLog.delete({ where: { id: log.id } });
+        return NextResponse.json({ ok: true, message });
       }
 
       default:

@@ -87,8 +87,10 @@ export default function TrainingPage() {
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) { setToast(j.error || '保存に失敗しました'); setTimeout(() => setToast(''), 3000); return false; }
-    setToast(message);
-    setTimeout(() => setToast(''), 2500);
+    // サーバーが詳しい結果（元に戻した見出しなど）を返したときは、そちらを出す
+    const text: string = j.message || message;
+    setToast(text);
+    setTimeout(() => setToast(''), text.length > 40 ? 8000 : 2500);
     return true;
   }, []);
 
@@ -425,7 +427,7 @@ function Row({
           {entry.reflectedAt && (
             <p className={styles.hint}>
               {entry.reflectedTo} に反映済みです。内容は物件情報・キャラクター設計の側にあるため、
-              この記録は参考資料としては渡しません。直すときは、そちらの画面で直してください。
+              この記録は参考資料としては渡しません。「反映を止める」か「削除」を押すと、書き込んだ内容も元に戻ります。
             </p>
           )}
           {entry.createdBy && <p className={styles.hint}>記録した人：{entry.createdBy}</p>}
@@ -447,10 +449,14 @@ function Row({
             <button className={styles.ghost} disabled={saving}
                     onClick={async () => {
                       const next = entry.status === 'active' ? 'paused' : 'active';
+                      if (next === 'paused' && entry.reflectedAt &&
+                          !confirm(`反映を止めます。${entry.reflectedTo} に書き込んだ内容も元に戻します。よろしいですか？`)) return;
+                      setSaving(true);
                       const ok = await post(
                         { action: 'status', id: entry.id, status: next },
                         next === 'active' ? '反映を再開しました' : '反映を止めました',
                       );
+                      setSaving(false);
                       if (ok) reload();
                     }}>
               {entry.status === 'active' ? '反映を止める' : '反映を再開する'}
@@ -458,8 +464,13 @@ function Row({
 
             <button className={styles.danger} disabled={saving}
                     onClick={async () => {
-                      if (!confirm('この記録を削除します。元に戻せません。')) return;
+                      const msg = entry.reflectedAt
+                        ? `この記録を削除します。${entry.reflectedTo} に書き込んだ内容も元に戻します。よろしいですか？`
+                        : 'この記録を削除します。元に戻せません。';
+                      if (!confirm(msg)) return;
+                      setSaving(true);
                       const ok = await post({ action: 'delete', id: entry.id }, '削除しました');
+                      setSaving(false);
                       if (ok) reload();
                     }}>
               削除
