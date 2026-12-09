@@ -27,7 +27,7 @@ import { classifyResponse } from '@/lib/analyzeQuestion';
 import { getPropertyTitle } from '@/lib/getPropertyTitle';
 import { splitMedia } from '@/lib/chatMedia';
 import { CONSENT_KEY } from '@/lib/consent';
-import { TRAINING_ID_PREFIX, TRAINING_PARAM, isTrainingKeyValid } from '@/lib/trainingMode';
+import { TRAINING_ID_PREFIX, TRAINING_PARAM } from '@/lib/trainingMode';
 import styles from './ChatWidget.module.scss';
 
 // 2回目以降の質問候補を、自動で見える位置まで送るまでの時間
@@ -212,59 +212,64 @@ export default function ChatWidget({
     syncNarrow();
     mq.addEventListener('change', syncNarrow);
 
-    // 学習モードかどうか。URLの ?training= を見ます。
-    // 貼り付け側（aichat.php）が、同じ値を iframe のURLに引き継ぎます。
-    let tKey = '';
-    try {
-      const v = new URLSearchParams(window.location.search).get(TRAINING_PARAM);
-      if (isTrainingKeyValid(v)) tKey = v as string;
-    } catch {
-      /* URLが読めなければ通常モード */
-    }
-    if (tKey) {
-      setTrainingKey(tKey);
-      fetch('/api/training', { headers: { 'x-training-key': tKey } })
-        .then((r) => r.json())
-        .then((d) => setTrainingMatrices(Array.isArray(d?.matrices) ? d.matrices : []))
-        .catch(() => { /* 項目の選択が出ないだけです */ });
-    }
-
-    // 会話ログを束ねる識別ID。
-    // newSession のときは新しく発行し直し、前回の続きを引き継ぎません。
-    //
-    // ※ 物件サイトに iframe で貼ると、Safari は別サイト扱いで localStorage を
-    //    遮断します。そのとき localStorage に触るだけで例外が出るため、
-    //    読み書きの両方を try で囲っています。
-    //    使えない場合は毎回新しい会話として始まります（履歴は引き継ぎません）。
-    let id: string | null = null;
-    if (!newSession && !tKey) {
+    // 学習モードかどうか。URLの ?training= の値が正しいかは、サーバーに確かめます。
+    // 貼り付け側（aichat.php）が、合言葉を iframe のURLに渡します。
+    const checkTraining = async (): Promise<string> => {
       try {
-        id = localStorage.getItem(BROWSER_ID_KEY);
+        const v = new URLSearchParams(window.location.search).get(TRAINING_PARAM);
+        if (!v) return '';
+        const r = await fetch('/api/training', { headers: { 'x-training-key': v } });
+        const d = await r.json();
+        if (!d?.enabled) return '';
+        setTrainingMatrices(Array.isArray(d.matrices) ? d.matrices : []);
+        return v;
       } catch {
-        /* localStorage が使えない環境では毎回新規あつかい */
+        return ''; // 確かめられなければ通常モード
       }
-    }
-    if (!id) {
-      if (tKey) {
-        // 学習モードは別の識別IDで会話します。お客様としての履歴には混ざらず、
-        // 管理画面のログでも train- の印で見分けられます。
-        id = `${TRAINING_ID_PREFIX}${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
-      } else {
-        id = `${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+    };
+
+    const startConversation = (tKey: string) => {
+      if (tKey) setTrainingKey(tKey);
+
+      // 会話ログを束ねる識別ID。
+      // newSession のときは新しく発行し直し、前回の続きを引き継ぎません。
+      //
+      // ※ 物件サイトに iframe で貼ると、Safari は別サイト扱いで localStorage を
+      //    遮断します。そのとき localStorage に触るだけで例外が出るため、
+      //    読み書きの両方を try で囲っています。
+      //    使えない場合は毎回新しい会話として始まります（履歴は引き継ぎません）。
+      let id: string | null = null;
+      if (!newSession && !tKey) {
         try {
-          localStorage.setItem(BROWSER_ID_KEY, id);
+          id = localStorage.getItem(BROWSER_ID_KEY);
         } catch {
-          /* localStorage が使えない環境では何もしない */
+          /* localStorage が使えない環境では毎回新規あつかい */
         }
       }
-    }
-    browserIdRef.current = id;
-    startTimeRef.current = Date.now();
+      if (!id) {
+        if (tKey) {
+          // 学習モードは別の識別IDで会話します。お客様としての履歴には混ざらず、
+          // 管理画面のログでも train- の印で見分けられます。
+          id = `${TRAINING_ID_PREFIX}${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+        } else {
+          id = `${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+          try {
+            localStorage.setItem(BROWSER_ID_KEY, id);
+          } catch {
+            /* localStorage が使えない環境では何もしない */
+          }
+        }
+      }
+      browserIdRef.current = id;
+      startTimeRef.current = Date.now();
 
-    Promise.all([getPropertyTitle(), newSession || tKey ? [] : loadHistory(id)]).then(([title, history]) => {
-      setPropertyTitle(title);
-      setMessages([buildGreeting(title), ...history]);
-    });
+      Promise.all([getPropertyTitle(), newSession || tKey ? [] : loadHistory(id)]).then(([title, history]) => {
+        setPropertyTitle(title);
+        setMessages([buildGreeting(title), ...history]);
+      });
+    };
+
+    void checkTraining().then(startConversation);
 
     return () => {
       mq.removeEventListener('change', syncNarrow);

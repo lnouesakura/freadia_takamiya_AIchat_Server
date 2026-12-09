@@ -3,7 +3,7 @@
 // 学習モードで直した内容を、物件情報・返答スタイルのどこへ反映するかの案を返します。
 // 書き込みはしません。画面で確認してから /api/training が保存・反映します。
 import { NextRequest, NextResponse } from 'next/server';
-import { isTrainingKeyValid } from '@/lib/trainingMode';
+import { isTrainingKeyValid } from '@/lib/trainingAuth';
 import { previewReflection } from '@/lib/trainingReflect';
 
 export const dynamic = 'force-dynamic';

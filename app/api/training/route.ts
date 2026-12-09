@@ -5,12 +5,12 @@
 //   GET  … 学習モードを使えるかどうかと、関係する項目に選べるマトリクスの一覧
 //   POST … 1件の指導（○ か ×、× なら修正後の内容）を保存。修正案づくりは revise/route.ts
 //
-// 使ってよいかの判定は lib/trainingMode.ts の isTrainingKeyValid だけです。
+// 使ってよいかの判定は lib/trainingAuth.ts の isTrainingKeyValid だけです。
 // 画面は x-training-key ヘッダーにURLの値を載せて送ります。
 
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { isTrainingKeyValid } from '@/lib/trainingMode';
+import { isTrainingKeyValid } from '@/lib/trainingAuth';
 import { applyReflection, type ReflectionApply } from '@/lib/trainingReflect';
 
 export const maxDuration = 60;
