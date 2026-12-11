@@ -24,13 +24,11 @@ interface UserSummary {
   lastVisit: string; firstVisit: string; sessionIds: string[];
 }
 
+// 「未回答」は、分析タブの回答率サマリー「未対応/範囲外」と同じ質問です
+// （答えられなかった・登録情報になかった・担当者へ回した・物件と無関係）
 const STATUS_OPTIONS = [
   { value: '', label: 'すべて' },
-  { value: 'answered', label: '回答' },
-  { value: 'guide', label: '案内' },
-  { value: 'info', label: '情報' },
-  { value: 'consult', label: '相談' },
-  { value: 'unrelated', label: '未回答' },
+  { value: 'unanswered', label: '未回答' },
 ];
 
 function formatStay(sec: number | null): string {
@@ -46,6 +44,7 @@ export default function LogsPage() {
   const [users, setUsers] = useState<UserSummary[]>([]);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [total, setTotal] = useState(0);
+  const [unansweredQuestions, setUnansweredQuestions] = useState(0);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [search, setSearch] = useState('');
@@ -84,6 +83,7 @@ export default function LogsPage() {
       .then((d) => {
         setSessions(d.sessions || []);
         setTotal(d.pagination?.total || 0);
+        setUnansweredQuestions(d.unansweredQuestions || 0);
         setTotalPages(d.pagination?.totalPages || 1);
         setLoading(false);
       })
@@ -119,7 +119,11 @@ export default function LogsPage() {
     <div className={styles.shell}>
       <PageHeader
         title="チャットログ"
-        subtitle={`全 ${total} セッション`}
+        subtitle={
+          statusFilter === 'unanswered'
+            ? `未回答の質問 ${unansweredQuestions} 件（${total} 会話）`
+            : `全 ${total} セッション ／ 未回答の質問 ${unansweredQuestions} 件`
+        }
       />
 
       {/* タブ */}
@@ -167,7 +171,8 @@ export default function LogsPage() {
             ) : sessions.map((s) => {
               const isOpen = expanded === s.id;
               const firstQ = s.messages.find((m) => m.role === 'user')?.content || '—';
-              const firstLog = s.questionLogs?.[0];
+              // 未回答の質問があれば、その状態を出します（なければ最初の質問の状態）
+              const firstLog = s.questionLogs?.find((l) => !l.answerable) ?? s.questionLogs?.[0];
               const sessionStatus = firstLog?.status as AnswerStatus | undefined;
               return (
                 <div key={s.id} className={styles.sessionCard}>
@@ -321,7 +326,8 @@ export default function LogsPage() {
             ) : sessions.map((s) => {
               const isOpen = expanded === s.id;
               const firstQ = s.messages.find((m) => m.role === 'user')?.content || '—';
-              const firstLog = s.questionLogs?.[0];
+              // 未回答の質問があれば、その状態を出します（なければ最初の質問の状態）
+              const firstLog = s.questionLogs?.find((l) => !l.answerable) ?? s.questionLogs?.[0];
               const sessionStatus = firstLog?.status as AnswerStatus | undefined;
 
               return (

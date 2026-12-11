@@ -18,10 +18,13 @@ export async function GET(req: NextRequest) {
   const dateTo    = searchParams.get('to')   || '';
   const skip      = (page - 1) * limit;
 
+  // 「未回答」は、分析タブの回答率サマリー「未対応/範囲外」と同じ定義です
+  // （question_logs の answerable が false の質問。状態が answered 以外のもの）。
+  // 質問が1つでも未回答だった会話を出します。
   let sessionIdFilter: string[] | null = null;
   if (status) {
     const logs = await prisma.questionLog.findMany({
-      where: { status },
+      where: status === 'unanswered' ? { answerable: false } : { status },
       select: { sessionId: true },
       distinct: ['sessionId'],
     });
@@ -45,7 +48,16 @@ export async function GET(req: NextRequest) {
     where.createdAt = createdAt;
   }
 
-  const [sessions, total] = await Promise.all([
+  // 未回答の質問の件数（分析タブの「未対応/範囲外」と同じ数え方。期間を選んだときはその期間）
+  const logDate: Record<string, Date> = {};
+  if (dateFrom) logDate.gte = new Date(dateFrom);
+  if (dateTo)   logDate.lte = new Date(dateTo + 'T23:59:59');
+  const unansweredWhere = {
+    answerable: false,
+    ...(Object.keys(logDate).length ? { createdAt: logDate } : {}),
+  };
+
+  const [sessions, total, unansweredQuestions] = await Promise.all([
     prisma.chatSession.findMany({
       where,
       take: limit,
@@ -58,10 +70,12 @@ export async function GET(req: NextRequest) {
       },
     }),
     prisma.chatSession.count({ where }),
+    prisma.questionLog.count({ where: unansweredWhere }),
   ]);
 
   return NextResponse.json({
     sessions,
+    unansweredQuestions,
     pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
   });
 }
