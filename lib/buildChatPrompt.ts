@@ -8,7 +8,7 @@
 // そこでここへ移し、チャットと管理画面の両方から呼ぶようにしました。
 //
 // ■ 組み立ての順番
-//   1. lib/characters.ts        キャラクター設定（葵の話し方・性格）
+//   1. lib/characters.ts        キャラクター設定（話し方・性格）
 //   2. lib/systemPrompt.ts      回答の基本方針・禁止事項・内部確認・最重要ルール
 //   3. DB SalesPrompt           推しポイント／トーン／ヒアリング方針
 //   4. DB KnowledgeDoc          追加の接客情報（分類が chat のもの）

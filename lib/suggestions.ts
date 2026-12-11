@@ -11,11 +11,23 @@
 //                 直前の発話と同じ話題の質問を出します。
 //                 その下に、引き続き「よくあるご質問」を出します。
 //
+// どちらも、実際の会話の記録（週次レポートと同じ question_logs）を反映します。
+//   よくあるご質問 … 設定した質問のうち、会話が続きやすい話題を前に、
+//                     答えられないまま終わりやすい話題を後ろにします（並べ替えだけ）
+//   こんなこともお聞きいただけます
+//                  … 同じ話題の質問より、実際にその話題のあとに続けて
+//                     聞かれた話題の質問を優先します
+//   記録が少ないうちは何も変えません（lib/suggestionStats.ts）。
+//
 // どちらも、すでに聞かれた質問は出しません。
 // 「聞かれた」のは実際に送信された発話だけで、
 // 画面に出しただけで押されなかった候補は残ります。
 import { prisma } from '@/lib/prisma';
 import { matchTopics, normalize, type TopicDoc } from '@/lib/topicMatch';
+import {
+  loadSuggestionStats, hasEnough, faqScore, isDeadEnd, followCount, topicScore,
+  MIN_TRANSITIONS, EMPTY_STATS,
+} from '@/lib/suggestionStats';
 
 /** 「よくあるご質問」に出す上限 */
 export const FEATURED_COUNT = 5;
@@ -185,11 +197,38 @@ export async function buildSuggestions(input: SuggestionInput): Promise<Suggesti
     return out;
   };
 
+  /** 話題ごとの言葉（題名・必要情報・ひもづく想定問答）。話題当てと記録の集計の両方に使います */
+  let matrices: { code: string; title: string; required: string[] }[] = [];
+  try {
+    matrices = await prisma.knowledgeMatrix.findMany({
+      select: { code: true, title: true, required: true },
+    });
+  } catch {
+    matrices = [];
+  }
+  const docs: TopicDoc[] = matrices.map((m) => {
+    const terms = [m.title, ...(m.required || [])];
+    for (const f of faqs) {
+      if (arr(f.ref).includes(m.code)) terms.push(f.q, ...arr(f.alt));
+    }
+    return { code: m.code, terms };
+  });
+
+  // 実際の会話の記録から数えた数字。少ないうちは使いません
+  const loaded = await loadSuggestionStats(docs);
+  const stats = hasEnough(loaded) ? loaded : EMPTY_STATS;
+
   /** そのページ向けの「よくあるご質問」 */
   const set = await findSet(input.pageUrl || '');
-  const featuredSource = set
-    ? set.questionIds.map((id) => byId.get(id)?.q).filter((q): q is string => !!q)
+  const featuredFaqs = set
+    ? set.questionIds.map((id) => byId.get(id)).filter((f): f is Faq => !!f)
     : [];
+  // 会話が続きやすい話題を前へ。答えられないまま終わりやすい話題は後ろへ。
+  // 点が同じなら、設定した順のまま（sort は安定）
+  const featuredSource = featuredFaqs
+    .map((f, i) => ({ f, i, dead: arr(f.ref).some((c) => isDeadEnd(stats, c)), score: faqScore(stats, arr(f.ref)) }))
+    .sort((a, b) => Number(a.dead) - Number(b.dead) || b.score - a.score || a.i - b.i)
+    .map((x) => x.f.q);
 
   const buildFeatured = (already: string[]): SuggestionSection | null => {
     const source = featuredSource.length ? featuredSource : DEFAULT_QUESTIONS;
@@ -208,23 +247,7 @@ export async function buildSuggestions(input: SuggestionInput): Promise<Suggesti
   }
 
   /* ── 2回目以降。直前の発話から話題を当てて、同じ領域の質問を出す ── */
-  let topicCodes: string[] = [];
-  try {
-    const matrices = await prisma.knowledgeMatrix.findMany({
-      select: { code: true, title: true, required: true },
-    });
-    // その話題らしい言葉を集めます（題名・必要情報・ひもづく想定問答）
-    const docs: TopicDoc[] = matrices.map((m) => {
-      const terms = [m.title, ...(m.required || [])];
-      for (const f of faqs) {
-        if (arr(f.ref).includes(m.code)) terms.push(f.q, ...arr(f.alt));
-      }
-      return { code: m.code, terms };
-    });
-    topicCodes = matchTopics(docs, input.lastUserText as string).map((t) => t.code);
-  } catch {
-    topicCodes = [];
-  }
+  const topicCodes: string[] = matchTopics(docs, input.lastUserText as string).map((t) => t.code);
 
   const rank = (f: Faq) =>
     Math.min(...(arr(f.ref).length ? arr(f.ref) : ['']).map((r) => {
@@ -232,14 +255,34 @@ export async function buildSuggestions(input: SuggestionInput): Promise<Suggesti
       return i === -1 ? 99 : i;
     }));
 
+  /** その質問の話題のうち、直前の話題のあとに実際に続けて聞かれた回数が多いもの */
+  const follow = (f: Faq) => Math.max(0, ...arr(f.ref).map((r) => followCount(stats, topicCodes, r)));
+  const dead = (f: Faq) => arr(f.ref).length > 0 && arr(f.ref).every((r) => isDeadEnd(stats, r));
+  const dataReady = stats.rows > 0 && topicCodes.length > 0;
+
   const related = faqs
-    .filter((f) => arr(f.ref).some((r) => topicCodes.includes(r)))
+    .filter((f) => {
+      if (arr(f.ref).some((r) => topicCodes.includes(r))) return true;
+      // 同じ話題でなくても、実際によく続けて聞かれているものは候補に入れます
+      return dataReady && follow(f) >= MIN_TRANSITIONS;
+    })
     .sort((a, b) => {
       // 最後に、ボタンに収まりやすい短い質問を優先します
       const la = a.q.length > COMFORTABLE_LENGTH ? 1 : 0;
       const lb = b.q.length > COMFORTABLE_LENGTH ? 1 : 0;
+      const fa = follow(a) >= MIN_TRANSITIONS ? 0 : 1;
+      const fb = follow(b) >= MIN_TRANSITIONS ? 0 : 1;
       return (
-        rank(a) - rank(b)
+        // 答えられないまま終わりやすい話題は後ろへ
+        Number(dead(a)) - Number(dead(b))
+        // 実際に続けて聞かれた話題を先に（多い順、同じなら会話が続きやすい話題）
+        || (dataReady
+          ? fa - fb
+            || follow(b) - follow(a)
+            || Math.max(...arr(b.ref).map((r) => topicScore(stats, r)), -1)
+              - Math.max(...arr(a.ref).map((r) => topicScore(stats, r)), -1)
+          : 0)
+        || rank(a) - rank(b)
         || (RISK_ORDER[a.risk ?? ''] ?? 1) - (RISK_ORDER[b.risk ?? ''] ?? 1)
         || la - lb
         || a.q.length - b.q.length

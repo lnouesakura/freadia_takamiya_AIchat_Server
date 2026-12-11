@@ -32,6 +32,8 @@ import styles from './ChatWidget.module.scss';
 
 // 2回目以降の質問候補を、自動で見える位置まで送るまでの時間
 const FOLLOWUP_SCROLL_DELAY_MS = 20000;
+/** 画像つきの回答のとき。画像が候補を押し出すので、早めに候補まで送る */
+const FOLLOWUP_SCROLL_DELAY_IMAGE_MS = 3000;
 
 const BROWSER_ID_KEY = 'ai_chat_browser_id';
 const SENTENCE_END = /[。！？\n]/;
@@ -88,7 +90,7 @@ export default function ChatWidget({
   defaultOpen = true,
   newSession = false,
 }: Props) {
-  // 担当キャラクターは葵のみです（lib/characters.ts）
+  // 担当キャラクターは1人だけです（個別の名前はありません。lib/characters.ts）
   const characterId: CharacterId = 'aoi';
   const character = CHARACTERS[characterId];
 
@@ -133,7 +135,7 @@ export default function ChatWidget({
   // 冒頭の挨拶メッセージ
   const buildGreeting = (title: string): Message => ({
     role: 'assistant',
-    content: `${character.name}でございます。${title}についてご案内いたします。\n\n間取りや価格、周辺環境など、気になることを何でもお聞かせください。`,
+    content: `${title}専属のコンシェルジュAIでございます。\n\n間取りや価格、周辺環境など、気になることを何でもお聞かせください。`,
   });
 
   // browserId に紐づく過去の会話を復元
@@ -309,24 +311,48 @@ export default function ChatWidget({
   const followUp = messages.some((m) => m.role === 'user');
   const scrollRef = useRef<HTMLDivElement>(null);
 
-  // 回答が終わって候補が出たら、20秒後に自動で下まで送って候補を見せる。
+  // 回答が終わって候補が出たら、少し待って自動で下まで送って候補を見せる。
+  // 文章だけの回答は20秒（読み終わるまで待つ）。
+  // 画像つきの回答は、画像が大きくて候補が画面の外に出てしまうので、短く待ちます。
+  // 画像はあとから読み込まれて高さが変わるため、読み込みが終わるたびに送り直します。
   // お客様が自分でスクロールし始めたら、自動送りはやめます。
+  const lastReplyHasImage = (() => {
+    const last = [...messages].reverse().find((m) => m.role === 'assistant');
+    return !!last && splitMedia(last.content).images.length > 0;
+  })();
   useEffect(() => {
     const el = scrollRef.current;
     if (!followUp || isLoading || !el || !suggestions.some((s) => s.questions.length)) return;
 
-    const cancel = () => window.clearTimeout(timer);
-    const timer = window.setTimeout(() => {
-      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-    }, FOLLOWUP_SCROLL_DELAY_MS);
+    let stopped = false;
+    let armed = false; // 一度送ったあとだけ、画像の読み込みに合わせて送り直す
+    const toBottom = () => el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    const cancel = () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
+    const onImageLoad = () => {
+      if (!stopped && armed) toBottom();
+    };
+    const timer = window.setTimeout(
+      () => {
+        if (stopped) return;
+        toBottom();
+        armed = true;
+      },
+      lastReplyHasImage ? FOLLOWUP_SCROLL_DELAY_IMAGE_MS : FOLLOWUP_SCROLL_DELAY_MS,
+    );
     el.addEventListener('wheel', cancel, { passive: true });
     el.addEventListener('touchmove', cancel, { passive: true });
+    // load は泡立たないので、捕まえる側（capture）で受けます
+    el.addEventListener('load', onImageLoad, true);
     return () => {
       cancel();
       el.removeEventListener('wheel', cancel);
       el.removeEventListener('touchmove', cancel);
+      el.removeEventListener('load', onImageLoad, true);
     };
-  }, [followUp, isLoading, suggestions]);
+  }, [followUp, isLoading, suggestions, lastReplyHasImage]);
 
   const loadedSuggestions = useRef(false);
   useEffect(() => {

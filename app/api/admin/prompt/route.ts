@@ -51,7 +51,7 @@ export async function GET() {
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
   try {
-    // チャットと同じ組み立て。キャラクターは葵（唯一の担当）
+    // チャットと同じ組み立て。キャラクターは1人だけ（個別の名前はなし）
     const full = await buildChatPrompt('aoi');
     const all = splitIntoBlocks(full);
     const overrides = await loadOverrides();
