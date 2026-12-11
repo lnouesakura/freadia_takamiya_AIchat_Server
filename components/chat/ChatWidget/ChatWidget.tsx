@@ -32,6 +32,16 @@ import styles from './ChatWidget.module.scss';
 
 // 2回目以降の質問候補を、自動で見える位置まで送るまでの時間
 const FOLLOWUP_SCROLL_DELAY_MS = 20000;
+
+/** 会話をまとめる印を作ります。randomUUID が無い古い環境でも動くようにしています */
+function newSessionKey(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  } catch {
+    /* 下の代わりの作り方を使います */
+  }
+  return `s-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+}
 /** 画像つきの回答のとき。画像が候補を押し出すので、早めに候補まで送る */
 const FOLLOWUP_SCROLL_DELAY_IMAGE_MS = 3000;
 
@@ -122,6 +132,9 @@ export default function ChatWidget({
   const isTraining = trainingKey !== '';
 
   const browserIdRef = useRef<string>('');
+  // このページを開いてから閉じるまでの会話を、管理画面のログで1つにまとめるための印。
+  // 最初に送るときに作り、以降の送信で同じものを渡します。
+  const sessionKeyRef = useRef<string>('');
   const startTimeRef = useRef<number>(Date.now());
 
   const { voiceEnabled, isSpeaking, enqueue, stop, toggleVoice, playFile } = useSpeech(characterId);
@@ -443,6 +456,7 @@ export default function ChatWidget({
           messages: updatedMessages.map(({ role, content }) => ({ role, content })),
           characterId,
           browserId: browserIdRef.current || undefined,
+          sessionKey: (sessionKeyRef.current ||= newSessionKey()),
           staySeconds: Math.floor((Date.now() - startTimeRef.current) / 1000),
         }),
       });

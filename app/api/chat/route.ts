@@ -12,6 +12,9 @@ import { loadActiveTraining, buildTrainingBlock } from '@/lib/training';
 const MODEL = 'claude-sonnet-4-6';
 const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages';
 
+/** 会話の印が届かないとき、この時間内の直近の会話を続きとみなす */
+const SAME_CONVERSATION_MS = 30 * 60 * 1000;
+
 export interface Message {
   role: 'user' | 'assistant';
   content: string;
@@ -232,7 +235,23 @@ async function saveChatLog(
   staySeconds?: number,
 ) {
   try {
-    let session = sessionKey ? await prisma.chatSession.findUnique({ where: { sessionKey } }) : null;
+    // 同じ会話は、同じ1件のログにまとめます。
+    //   ・画面から会話の印（sessionKey）が届けば、それで探します
+    //   ・届かない（古い画面など）ときは、同じブラウザの直近30分以内の会話を続きとみなします
+    // 印が他の人の会話のものだった場合は、混ざらないよう使いません。
+    let session = null as Awaited<ReturnType<typeof prisma.chatSession.findUnique>>;
+    if (sessionKey) {
+      session = await prisma.chatSession.findUnique({ where: { sessionKey } });
+      if (session && browserId && session.browserId && session.browserId !== browserId) {
+        session = null;
+        sessionKey = undefined;
+      }
+    } else if (browserId) {
+      session = await prisma.chatSession.findFirst({
+        where: { browserId, updatedAt: { gte: new Date(Date.now() - SAME_CONVERSATION_MS) } },
+        orderBy: { updatedAt: 'desc' },
+      });
+    }
 
     if (!session) {
       session = await prisma.chatSession.create({
@@ -244,10 +263,11 @@ async function saveChatLog(
           staySeconds: staySeconds ?? null,
         },
       });
-    } else if (staySeconds) {
+    } else {
+      // 更新日時も動くので、「直近の会話」の判定に使えます
       await prisma.chatSession.update({
         where: { id: session.id },
-        data: { staySeconds, browserId: browserId || undefined },
+        data: { staySeconds: staySeconds || undefined, browserId: browserId || undefined },
       });
     }
 
