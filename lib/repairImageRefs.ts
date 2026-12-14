@@ -6,7 +6,7 @@
 //
 //   1. 保存するときの個人情報の伏せ字で、IDの数字の並びが電話番号と間違われ、
 //      /api/image/cmvytfm5h***-****-****ftdh1dcqw3 のように壊れていた
-//      （保存側は lib/maskPii.ts で直しましたが、直す前に保存されたぶんは壊れたままです）
+//      （過去に電話番号の伏せ字で壊れたぶんが残っています）
 //   2. 管理画面で画像を登録し直し、IDが変わっていた
 //
 // 壊れた参照は、会話を読み出すときに直します。保存済みのデータは書き換えません。
@@ -19,7 +19,7 @@ export type ImageRef = { id: string; title: string; caption: string | null };
 /** ![説明](/api/image/ID) */
 const IMAGE_MD = /!\[([^\]]*)\]\(\/api\/image\/([^)\s]*)\)/g;
 
-/** 伏せ字（lib/maskPii.ts が電話番号の置き換えに使うもの） */
+/** 伏せ字（以前の電話番号マスキングが使っていたもの） */
 const MASK = /\*+(?:-\*+)*/g;
 
 const norm = (s: string) => (s || '').replace(/[\s　]/g, '');

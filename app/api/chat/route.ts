@@ -4,7 +4,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { categorizeQuestion, extractKeywords, classifyResponse } from '@/lib/analyzeQuestion';
-import { maskPii } from '@/lib/maskPii';
 import { getChatPrompt, getDocsBlock } from '@/lib/buildChatPrompt';
 import { loadActiveTraining, buildTrainingBlock } from '@/lib/training';
 
@@ -273,12 +272,10 @@ async function saveChatLog(
 
     const lastUserMessage = [...messages].reverse().find((m) => m.role === 'user');
     if (lastUserMessage) {
-      // 個人情報をマスキングしてから保存
-      const apiKey = process.env.ANTHROPIC_API_KEY || '';
-      const [maskedUserContent, maskedAssistantContent] = await Promise.all([
-        maskPii(lastUserMessage.content, apiKey),
-        maskPii(assistantResponse, apiKey),
-      ]);
+      // 個人情報の伏せ字（マスキング）は行わず、そのまま保存します。
+      // 電話番号などの問い合わせ情報が「***-****-****」に置き換わってしまうため、外しました。
+      const maskedUserContent = lastUserMessage.content;
+      const maskedAssistantContent = assistantResponse;
 
       // ご質問と回答に、わざと1ミリ秒ずらした時刻を入れます。
       //
